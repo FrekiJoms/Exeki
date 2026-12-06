@@ -477,7 +477,17 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
             if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(remote_status), &observed, sizeof(observed), nullptr)) {
                 observed = pending;
             }
-            if (observed != kStatusPending && observed != kStatusRunning) break;
+            const bool progress = (observed == kStatusPending || observed == kStatusRunning ||
+                                   observed == static_cast<uint32_t>(PayloadStatus::TlsReady) ||
+                                   observed == static_cast<uint32_t>(PayloadStatus::CrtDone) ||
+                                   observed == static_cast<uint32_t>(PayloadStatus::StartCalled));
+            if (!progress) break;
+            DWORD exit_code = 0;
+            if (GetExitCodeProcess(process, &exit_code) && exit_code != STILL_ACTIVE) {
+                last_error_text = "Target process exited during bootstrap (status=" + std::to_string(observed) + ", exit_code=" + std::to_string(exit_code) + ").";
+                error = last_error_text;
+                return false;
+            }
             if (GetTickCount64() >= deadline) {
                 SuspendThread(thread);
                 SetThreadContext(thread, &saved);
@@ -498,19 +508,28 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         resume_others();
 
-        if (observed != kStatusPending && observed != kStatusRunning) {
-            if (observed != static_cast<uint32_t>(PayloadStatus::Ok)) {
-                error = "Payload bootstrap failed with status " + std::to_string(observed) + ".";
-                return false;
-            }
-
+        if (observed == static_cast<uint32_t>(PayloadStatus::Ok)) {
             control.owned = false;
             stack.owned = false;
             stub_page.owned = false;
             return true;
         }
-        // timed out on Pending -> try next candidate
-        continue;
+
+        if (observed == kStatusPending) {
+            // Stub never executed on this thread; try another candidate.
+            continue;
+        }
+
+        if (observed == kStatusRunning ||
+            observed == static_cast<uint32_t>(PayloadStatus::TlsReady) ||
+            observed == static_cast<uint32_t>(PayloadStatus::CrtDone) ||
+            observed == static_cast<uint32_t>(PayloadStatus::StartCalled)) {
+            error = "Payload bootstrap did not complete (status=" + std::to_string(observed) + ").";
+            return false;
+        }
+
+        error = "Payload bootstrap failed with status " + std::to_string(observed) + ".";
+        return false;
     }
 
     error = last_error_text.empty() ? "Payload bootstrap did not execute on any candidate thread." : last_error_text;

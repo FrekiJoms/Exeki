@@ -21,6 +21,9 @@ enum class PayloadStatus : uint32_t {
     ThreadFailure = 4,
     PipeFailure = 5,
     LuauFailure = 6,
+    TlsReady = 7,
+    CrtDone = 8,
+    StartCalled = 9,
     Running = 0xFFFFFFFE,
     Pending = 0xFFFFFFFF,
 };

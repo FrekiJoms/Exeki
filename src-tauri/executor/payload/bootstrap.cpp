@@ -75,6 +75,8 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
         }
     }
 
+    set_status(args, exeki::PayloadStatus::TlsReady);
+
     // ------------------------------------------------------------------
     // Unwind metadata. The image was linked with /guard:cf- so there is no
     // CFG bitmap to register, but x64 exceptions need the .pdata table.
@@ -97,6 +99,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
     }
     using EntryPoint = BOOL(WINAPI*)(HINSTANCE, DWORD, LPVOID);
     auto entry = reinterpret_cast<EntryPoint>(args->image_entry);
+    set_status(args, exeki::PayloadStatus::CrtDone);
     if (!entry(reinterpret_cast<HINSTANCE>(base), DLL_PROCESS_ATTACH, nullptr)) {
         set_status(args, exeki::PayloadStatus::CrtFailure);
         return;
@@ -107,6 +110,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
         return;
     }
     using StartPoint = int(__stdcall*)(exeki::LaunchArgs*);
+    set_status(args, exeki::PayloadStatus::StartCalled);
     const int result = reinterpret_cast<StartPoint>(args->start)(args);
     if (result != 0) {
         set_status(args, static_cast<exeki::PayloadStatus>(result));
