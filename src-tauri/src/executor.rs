@@ -135,14 +135,7 @@ fn client_version_from_path(path: &str) -> String {
     "unknown".to_string()
 }
 
-#[cfg(windows)]
-fn process_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("unknown")
-        .to_string()
-}
+// (reserved for future process display helpers)
 
 #[cfg(windows)]
 pub fn list_roblox_processes_impl() -> Result<Vec<RobloxProcess>, String> {
@@ -190,7 +183,7 @@ pub fn list_roblox_processes_impl() -> Result<Vec<RobloxProcess>, String> {
 fn query_process_path(pid: u32) -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
 
     unsafe {
@@ -200,7 +193,7 @@ fn query_process_path(pid: u32) -> Option<String> {
         }
         let mut buffer = [0u16; 32768];
         let mut size = buffer.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), buffer.as_mut_ptr(), &mut size);
         CloseHandle(handle);
         if ok == 0 || size == 0 {
             return None;
