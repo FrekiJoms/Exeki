@@ -232,7 +232,7 @@ fn emit(app: &AppHandle, event: RuntimeEvent) { let _ = app.emit("run-event", ev
 fn finish_run(runs: &Mutex<std::collections::HashMap<String, Arc<RunControl>>>, id: &str) { if let Ok(mut runs) = runs.lock() { runs.remove(id); } }
 
 #[cfg(windows)]
-struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
+pub(crate) struct JobHandle(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 unsafe impl Send for JobHandle {}
 #[cfg(windows)]
@@ -279,7 +279,7 @@ impl Drop for JobHandle {
 }
 
 #[cfg(not(windows))]
-struct JobHandle;
+pub(crate) struct JobHandle;
 #[cfg(not(windows))]
 impl JobHandle {
     fn for_child(_child: &Child, _memory: usize) -> Result<Self, String> { Err("Exeki's local runtime is available on Windows only.".into()) }

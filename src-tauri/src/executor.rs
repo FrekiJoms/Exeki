@@ -54,6 +54,7 @@ struct PayloadMessage {
     #[serde(default)]
     status: String,
     #[serde(default)]
+    #[allow(dead_code)]
     id: u64,
     #[serde(default)]
     line: Option<u32>,
