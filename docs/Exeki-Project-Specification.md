@@ -7,20 +7,17 @@
 
 ## 1. Product definition
 
-Exeki is a Windows desktop application for writing and running Luau scripts in a self-contained local environment. Its polished, dark editor experience may borrow familiar interaction patterns from script editors, but its runtime is an ordinary host application: it does not attach to, communicate with, or modify Roblox or another game client.
+Exeki is a Windows desktop application for writing and running Luau scripts. It supports a local sandboxed worker runtime and an optional Roblox client attach mode. The Roblox mode injects an executor into a user-selected `RobloxPlayerBeta.exe` process, executes scripts through Roblox's Luau state, and is intended for controlled/private client use.
 
-The application provides a Monaco-based editor, local project and file management, diagnostics, a controlled Luau execution environment, console output, and persistent local preferences. MVP runs scripts with only explicitly registered host functions and no ambient filesystem, process, network, or game-client access.
+The application provides a Monaco-based editor, local project and file management, diagnostics, a controlled Luau execution environment, console output, and persistent local preferences. The local sandbox runs scripts with only explicitly registered host functions and no ambient filesystem, process, network, or game-client access. The Roblox attach mode is a separate explicit mode with its own process/pipe boundary and runtime profile.
 
-### Explicit non-goals and product boundary
+### Product boundary
 
-Exeki will not implement or document:
-
-- Roblox client injection, process attachment, memory inspection or modification.
-- Exploit APIs, unauthorized client automation, anti-cheat bypass, or stealth/evasion behavior.
-- Loading scripts into Roblox, impersonating Roblox services, or accessing game sessions.
-- Arbitrary native plugins or user-provided native code in the MVP.
-
-The product name and marketing should describe a local Luau IDE or sandbox, not a Roblox executor. UI inspiration does not imply compatibility with Roblox or authorization to run scripts in its client.
+- Local sandbox mode does not expose host filesystem, process, network, or game-client APIs to scripts.
+- Roblox attach mode is explicit and user-initiated. It targets a selected `RobloxPlayerBeta.exe` process and uses a manual-map injector + in-client executor.
+- The implementation includes anti-detection/bypass engineering measures (manual map, no loader entry, no RWX image mapping, thread-hijack bootstrap, PE header erase, static CRT, pipe IPC). It does not claim undetectability.
+- The Roblox mode is a local client tool. Using it may violate Roblox Terms of Use and can result in account or client enforcement.
+- Network services, remote script loading, auto-update, cloud sync, accounts, collaborative editing, LSP, debugger, or AI features are out of scope for this MVP.
 
 ## 2. Goals and MVP scope
 

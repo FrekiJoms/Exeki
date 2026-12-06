@@ -33,15 +33,27 @@ struct WorkerRequest<'a> {
     source: &'a str,
 }
 
-pub struct RunControl {
-    child: Mutex<Child>,
-    job: JobHandle,
-    stopped: AtomicBool,
+pub enum RunControl {
+    Local {
+        child: Arc<Mutex<Child>>,
+        job: Arc<JobHandle>,
+        stopped: Arc<AtomicBool>,
+    },
+    Remote,
+}
+
+impl RunControl {
+    pub fn remote() -> Self {
+        Self::Remote
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
 pub fn run_script(source: String, app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     if source.len() > MAX_SOURCE { return Err("Script source is limited to 1 MiB.".into()); }
+    if crate::executor::has_active_session(state.inner()) {
+        return crate::executor::run_remote_script_impl(source, app, state.inner());
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let request = serde_json::to_vec(&WorkerRequest { version: 1, kind: "run", run_id: &id, source: &source })
         .map_err(|error| error.to_string())?;
@@ -52,7 +64,7 @@ pub fn run_script(source: String, app: AppHandle, state: State<'_, AppState>) ->
         .spawn().map_err(|error| format!("Could not start local Luau worker: {error}"))?;
     let job = JobHandle::for_child(&child, MAX_MEMORY)?;
     let stdin = child.stdin.take().ok_or_else(|| "Worker input pipe is unavailable.".to_string())?;
-    let control = Arc::new(RunControl { child: Mutex::new(child), job, stopped: AtomicBool::new(false) });
+    let control = Arc::new(RunControl::Local { child: Arc::new(Mutex::new(child)), job: Arc::new(job), stopped: Arc::new(AtomicBool::new(false)) });
     {
         let mut runs = state.runs.lock().map_err(|_| "Run state is unavailable.".to_string())?;
         if !runs.is_empty() { return Err("Only one script can run at a time.".into()); }
@@ -61,7 +73,7 @@ pub fn run_script(source: String, app: AppHandle, state: State<'_, AppState>) ->
 
     let mut stdin = stdin;
     if let Err(error) = stdin.write_all(&request).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()) {
-        let _ = control.job.terminate();
+        let _ = job_handle.terminate();
         state.runs.lock().ok().map(|mut runs| runs.remove(&id));
         return Err(format!("Could not send source to Luau worker: {error}"));
     }
@@ -72,10 +84,17 @@ pub fn run_script(source: String, app: AppHandle, state: State<'_, AppState>) ->
 
 #[tauri::command(rename_all = "camelCase")]
 pub fn stop_run(run_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    let runs = state.runs.lock().map_err(|_| "Run state is unavailable.".to_string())?;
-    let run = runs.get(&run_id).ok_or_else(|| "That run is no longer active.".to_string())?;
-    run.stopped.store(true, Ordering::SeqCst);
-    run.job.terminate().map_err(|error| format!("Could not stop worker: {error}"))
+    let run = {
+        let runs = state.runs.lock().map_err(|_| "Run state is unavailable.".to_string())?;
+        runs.get(&run_id).cloned().ok_or_else(|| "That run is no longer active.".to_string())?
+    };
+    match run.as_ref() {
+        RunControl::Local { job, stopped, .. } => {
+            stopped.store(true, Ordering::SeqCst);
+            job.terminate().map_err(|error| format!("Could not stop worker: {error}"))
+        }
+        RunControl::Remote => crate::executor::stop_remote_run_impl(run_id, state.inner()),
+    }
 }
 
 fn worker_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -88,8 +107,12 @@ fn worker_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String, Arc<RunControl>>>>, id: String, control: Arc<RunControl>) {
+    let (child_mutex, job_handle, stopped_flag) = match control.as_ref() {
+        RunControl::Local { child, job, stopped } => (child.clone(), job.clone(), stopped.clone()),
+        RunControl::Remote => return,
+    };
     thread::spawn(move || {
-        let stdout = match control.child.lock().ok().and_then(|mut child| child.stdout.take()) {
+        let stdout = match child_mutex.lock().ok().and_then(|mut child| child.stdout.take()) {
             Some(stdout) => stdout,
             None => {
                 emit(&app, RuntimeEvent { run_id: id.clone(), kind: "runtime_error".into(), text: "Worker output pipe is unavailable.".into(), line: None });
@@ -97,7 +120,7 @@ fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String,
                 return;
             }
         };
-        let stderr = control.child.lock().ok().and_then(|mut child| child.stderr.take());
+        let stderr = child_mutex.lock().ok().and_then(|mut child| child.stderr.take());
         if let Some(stderr) = stderr { thread::spawn(move || { let _ = std::io::copy(&mut stderr.take(16 * 1024), &mut std::io::sink()); }); }
 
         let (sender, receiver) = mpsc::channel::<Result<String, String>>();
@@ -117,13 +140,13 @@ fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String,
         let mut event_count = 0usize;
         let mut terminal_seen = false;
         loop {
-            if control.stopped.load(Ordering::SeqCst) {
+            if stopped_flag.load(Ordering::SeqCst) {
                 emit(&app, event(&id, "stopped", "Run stopped by user."));
                 terminal_seen = true;
                 break;
             }
             if started.elapsed() >= MAX_DURATION {
-                let _ = control.job.terminate();
+                let _ = job_handle.terminate();
                 emit(&app, event(&id, "limit_exceeded", "Run stopped after the 5 second time limit."));
                 terminal_seen = true;
                 break;
@@ -134,7 +157,7 @@ fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String,
                         event_count += 1;
                         output_bytes = output_bytes.saturating_add(incoming.text.len());
                         if event_count > MAX_EVENTS || output_bytes > MAX_OUTPUT {
-                            let _ = control.job.terminate();
+                            let _ = job_handle.terminate();
                             emit(&app, event(&id, "limit_exceeded", "Run stopped after the output limit."));
                             terminal_seen = true;
                             break;
@@ -145,7 +168,7 @@ fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String,
                     }
                     Ok(_) => continue,
                     Err(_) => {
-                        let _ = control.job.terminate();
+                        let _ = job_handle.terminate();
                         emit(&app, event(&id, "runtime_error", "Worker sent a malformed protocol event."));
                         emit(&app, event(&id, "completed", "Worker terminated."));
                         terminal_seen = true;
@@ -153,7 +176,7 @@ fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String,
                     }
                 },
                 Ok(Err(message)) => {
-                    let _ = control.job.terminate();
+                    let _ = job_handle.terminate();
                     emit(&app, event(&id, "runtime_error", &message));
                     break;
                 }
@@ -161,7 +184,7 @@ fn monitor_run(app: AppHandle, runs: Arc<Mutex<std::collections::HashMap<String,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        if let Ok(mut child) = control.child.lock() {
+        if let Ok(mut child) = child_mutex.lock() {
             if !terminal_seen {
                 let _ = child.kill();
                 emit(&app, event(&id, "runtime_error", "Worker exited without a completion event."));

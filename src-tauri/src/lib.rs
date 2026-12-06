@@ -1,5 +1,6 @@
 mod commands;
 mod database;
+mod executor;
 mod runtime;
 
 use std::sync::Mutex;
@@ -9,6 +10,7 @@ pub struct AppState {
     pub database: Mutex<rusqlite::Connection>,
     pub workspace: Mutex<Option<std::path::PathBuf>>,
     pub runs: std::sync::Arc<Mutex<std::collections::HashMap<String, std::sync::Arc<runtime::RunControl>>>>,
+    pub remote: std::sync::Arc<Mutex<Option<std::sync::Arc<executor::RemoteSession>>>>,
 }
 
 pub fn run() {
@@ -23,6 +25,7 @@ pub fn run() {
                 database: Mutex::new(connection),
                 workspace: Mutex::new(None),
                 runs: std::sync::Arc::new(Mutex::new(std::collections::HashMap::new())),
+                remote: std::sync::Arc::new(Mutex::new(None)),
             });
             Ok(())
         })
@@ -38,6 +41,10 @@ pub fn run() {
             commands::save_preferences,
             runtime::run_script,
             runtime::stop_run,
+            executor::list_roblox_processes,
+            executor::attach_process,
+            executor::detach_process,
+            executor::executor_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Exeki");

@@ -27,6 +27,12 @@ jobs:
         run: |
           cmake -S src-tauri/worker -B src-tauri/worker/build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release
           cmake --build src-tauri/worker/build --config Release --parallel
+      - name: Build Roblox executor
+        shell: pwsh
+        run: |
+          cmake -S src-tauri/executor -B src-tauri/executor/build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release
+          cmake --build src-tauri/executor/build --config Release --parallel
+          ctest --test-dir src-tauri/executor/build -C Release --output-on-failure
       - run: npm ci
       - run: npm run build
       - run: npm run tauri -- build
