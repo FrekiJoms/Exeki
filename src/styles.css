@@ -32,6 +32,7 @@ button:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .window-shell { width: 100%; height: 100%; min-width: 690px; min-height: 440px; display: flex; flex-direction: column; background: var(--app); }
 
 .titlebar { height: 42px; flex: 0 0 42px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 13px; border-bottom: 1px solid #222832; background: #10141a; -webkit-app-region: drag; user-select: none; }
+.titlebar button, .titlebar .window-controls, .titlebar .title-actions, .titlebar .icon-button { -webkit-app-region: no-drag; }
 .brand, .title-center, .title-actions, .brand-mark, .head-actions, .workspace-crumb, .safe-pill, .subtle-button, .tree-root, .file-row, .file-tab, .run-button, .breadcrumbs, .file-type, .editor-foot, .font-controls, .output-actions, .output-tabs button, .output-status, .bottom-bar, .bottom-bar > div, .bottom-brand, .session-privacy { display: flex; align-items: center; }
 .brand { gap: 9px; min-width: 230px; }
 .brand-mark { width: 21px; height: 21px; justify-content: center; color: #172327; background: var(--accent); border-radius: 6px 6px 6px 2px; }
