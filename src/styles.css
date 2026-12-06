@@ -203,3 +203,34 @@ kbd { padding: 2px 5px; border: 1px solid #39424d; border-radius: 3px; color: #a
 .attach-select { min-width: 280px; max-width: 46vw; height: 28px; padding: 0 8px; border: 1px solid #394452; border-radius: 4px; color: #d7e0ea; background: #171d25; font: inherit; font-size: 11px; }
 .attach-action { height: 28px; }
 .attach-action:disabled { opacity: .6; cursor: default; }
+/* Themed scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a4654 #141a22;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: #141a22;
+  border-left: 1px solid #1f2731;
+}
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #3a4654 0%, #2f3946 100%);
+  border: 2px solid #141a22;
+  border-radius: 999px;
+  min-height: 28px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #5f93a0 0%, #4a7582 100%);
+}
+::-webkit-scrollbar-thumb:active {
+  background: linear-gradient(180deg, #8bd3d2 0%, #5ea9ab 100%);
+}
+::-webkit-scrollbar-corner {
+  background: #141a22;
+}
+.editor-wrap .monaco-scrollable-element > .scrollbar > .slider {
+  border-radius: 999px;
+}

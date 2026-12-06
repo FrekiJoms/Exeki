@@ -21,6 +21,8 @@ enum class PayloadStatus : uint32_t {
     ThreadFailure = 4,
     PipeFailure = 5,
     LuauFailure = 6,
+    Running = 0xFFFFFFFE,
+    Pending = 0xFFFFFFFF,
 };
 
 struct LaunchArgs {

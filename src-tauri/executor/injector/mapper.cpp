@@ -13,11 +13,11 @@
 namespace exeki {
 namespace {
 
-constexpr uint32_t kStatusPending = 0xFFFFFFFFu;
+constexpr uint32_t kStatusPending = static_cast<uint32_t>(PayloadStatus::Pending);
+constexpr uint32_t kStatusRunning = static_cast<uint32_t>(PayloadStatus::Running);
 constexpr uint32_t kControlSize = 0x1000;
 constexpr uint32_t kStackSize = 0x10000;
 constexpr uint32_t kContextOffset = 0x80;
-constexpr uint32_t kStubOffset = 0x600;
 constexpr uint32_t kStatusOffset = 0x6F0;
 
 void append_u32(std::vector<uint8_t>& buffer, uint32_t value) {
@@ -291,20 +291,36 @@ struct RemoteAllocation {
 std::vector<uint8_t> build_stub(uint64_t image_base, uint64_t args_base, uint64_t bootstrap, uint64_t status,
                                 uint64_t context, uint64_t nt_continue) {
     std::vector<uint8_t> stub;
-    stub.reserve(0x80);
-    stub.insert(stub.end(), {0x48, 0x83, 0xEC, 0x20});           // sub rsp, 0x20
+    stub.reserve(0xA0);
+    // sub rsp, 0x28 (shadow space + alignment)
+    stub.insert(stub.end(), {0x48, 0x83, 0xEC, 0x28});
+    // mov qword ptr [rsp], 0  (clear return slot)
+    stub.insert(stub.end(), {0x48, 0xC7, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00});
+
+    // Signal that the stub started executing.
+    // mov rax, status
+    stub.insert(stub.end(), {0x48, 0xB8}); append_u64(stub, status);
+    // mov dword ptr [rax], Running
+    stub.insert(stub.end(), {0xC7, 0x00}); append_u32(stub, kStatusRunning);
+
+    // call ExekiBootstrap(image_base, args)
     stub.insert(stub.end(), {0x48, 0xB9}); append_u64(stub, image_base); // mov rcx, image_base
     stub.insert(stub.end(), {0x48, 0xBA}); append_u64(stub, args_base);  // mov rdx, args
     stub.insert(stub.end(), {0x48, 0xB8}); append_u64(stub, bootstrap);  // mov rax, bootstrap
-    stub.insert(stub.end(), {0xFF, 0xD0});                       // call rax
+    stub.insert(stub.end(), {0xFF, 0xD0});                               // call rax
+
+    // If bootstrap left status as Running, mark failure so the injector does
+    // not wait forever on a bootstrap that returned unexpectedly.
     stub.insert(stub.end(), {0x48, 0xB8}); append_u64(stub, status);     // mov rax, status
-    stub.insert(stub.end(), {0x83, 0x38, 0xFF});                 // cmp dword ptr [rax], -1
-    stub.insert(stub.end(), {0x75, 0x06});                       // jne +6
+    stub.insert(stub.end(), {0x81, 0x38}); append_u32(stub, kStatusRunning); // cmp dword ptr [rax], Running
+    stub.insert(stub.end(), {0x75, 0x06});                               // jne +6
     stub.insert(stub.end(), {0xC7, 0x00}); append_u32(stub, static_cast<uint32_t>(PayloadStatus::CrtFailure));
+
+    // NtContinue(saved_context, FALSE)
     stub.insert(stub.end(), {0x48, 0xB9}); append_u64(stub, context);    // mov rcx, context
-    stub.insert(stub.end(), {0x31, 0xD2});                       // xor edx, edx
+    stub.insert(stub.end(), {0x31, 0xD2});                               // xor edx, edx
     stub.insert(stub.end(), {0x48, 0xB8}); append_u64(stub, nt_continue); // mov rax, NtContinue
-    stub.insert(stub.end(), {0xFF, 0xD0});                       // call rax
+    stub.insert(stub.end(), {0xFF, 0xD0});                               // call rax
     stub.push_back(0xCC);
     return stub;
 }
@@ -437,19 +453,19 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
     }
     ResumeThread(thread);
 
-    const auto deadline = GetTickCount64() + 15000;
+    const auto deadline = GetTickCount64() + 20000;
     uint32_t observed = pending;
     for (;;) {
         if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(remote_status), &observed, sizeof(observed), nullptr)) {
             observed = pending;
         }
-        if (observed != kStatusPending) break;
+        if (observed != kStatusPending && observed != kStatusRunning) break;
         if (GetTickCount64() >= deadline) {
             SuspendThread(thread);
             SetThreadContext(thread, &saved);
             ResumeThread(thread);
             resume_others();
-            error = "Timed out while waiting for the payload bootstrap.";
+            error = "Timed out while waiting for the payload bootstrap (status=" + std::to_string(observed) + ").";
             return false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
