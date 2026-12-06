@@ -145,6 +145,43 @@ int exeki_warning(lua_State* state) {
     return 0;
 }
 
+int exeki_loadstring(lua_State* state) {
+    size_t length = 0;
+    const char* source = luaL_checklstring(state, 1, &length);
+    const char* chunkname = luaL_optstring(state, 2, "=loadstring");
+
+    size_t bytecode_size = 0;
+    char* bytecode = luau_compile(source, length, nullptr, &bytecode_size);
+    if (!bytecode) {
+        lua_pushnil(state);
+        lua_pushstring(state, "loadstring: compile failed");
+        return 2;
+    }
+    if (bytecode_size == 0) {
+        std::free(bytecode);
+        lua_pushnil(state);
+        lua_pushstring(state, "loadstring: compiler returned no bytecode");
+        return 2;
+    }
+
+    const int load_status = luau_load(state, chunkname, bytecode, bytecode_size, 0);
+    std::free(bytecode);
+    if (load_status != 0) {
+        // stack: [..., errmsg]
+        lua_pushnil(state);
+        lua_insert(state, -2);  // [..., nil, errmsg]
+        return 2;
+    }
+    return 1;
+}
+
+int exeki_httpget_unavailable(lua_State* state) {
+    luaL_error(state,
+        "HttpGet is unavailable in the local Exeki sandbox (no network). "
+        "Run the source directly, or use Roblox attach mode for in-client HTTP.");
+    return 0;
+}
+
 void remove_global(lua_State* state, const char* name) {
     lua_pushnil(state);
     lua_setglobal(state, name);
@@ -160,14 +197,29 @@ bool run_source(const std::string& source) {
     open_library(state, "math", luaopen_math);
     open_library(state, "utf8", luaopen_utf8);
     open_library(state, "bit32", luaopen_bit32);
-    remove_global(state, "loadstring");
-    remove_global(state, "require");
     remove_global(state, "dofile");
     remove_global(state, "loadfile");
+    remove_global(state, "require");
     lua_pushcfunction(state, exeki_print, "print");
     lua_setglobal(state, "print");
     lua_pushcfunction(state, exeki_warning, "warn");
     lua_setglobal(state, "warn");
+    lua_pushcfunction(state, exeki_loadstring, "loadstring");
+    lua_setglobal(state, "loadstring");
+    lua_pushcfunction(state, exeki_loadstring, "load");
+    lua_setglobal(state, "load");
+    lua_pushcfunction(state, exeki_httpget_unavailable, "HttpGet");
+    lua_setglobal(state, "HttpGet");
+    lua_pushcfunction(state, exeki_httpget_unavailable, "httpget");
+    lua_setglobal(state, "httpget");
+    // Stub game table so the common `game:HttpGet(...)` pattern produces a clear
+    // error instead of "attempt to index nil with 'HttpGet'" in sandbox mode.
+    lua_newtable(state);
+    lua_pushcfunction(state, exeki_httpget_unavailable, "HttpGet");
+    lua_setfield(state, -2, "HttpGet");
+    lua_pushcfunction(state, exeki_httpget_unavailable, "httpget");
+    lua_setfield(state, -2, "httpget");
+    lua_setglobal(state, "game");
     luaL_sandbox(state);
 
     lua_State* thread = lua_newthread(state);

@@ -7,8 +7,8 @@ Exeki is a Windows desktop Luau workspace. It can run scripts in a local sandbox
 ### Local sandbox
 
 - Each run starts a fresh Luau VM in a separate worker process.
-- Scripts get `print`, `warn`, and a bounded standard library (`table`, `string`, `math`, `utf8`, `bit32`).
-- No host filesystem, process, network, or game-client APIs are exposed.
+- Scripts get `print`, `warn`, `loadstring`/`load` (compile-from-string only), and a bounded standard library (`table`, `string`, `math`, `utf8`, `bit32`).
+- No host filesystem, process, network, or game-client APIs are exposed. `HttpGet`/`httpget` are present as explicit stubs that return an error in this mode.
 - Source is limited to 1 MiB, output to 1 MiB / 2,000 events, execution to 5 seconds, and the worker runs under a 256 MB Windows Job Object.
 
 ### Roblox attach
@@ -19,6 +19,7 @@ Exeki is a Windows desktop Luau workspace. It can run scripts in a local sandbox
 - The payload connects back to Exeki over a local named pipe (`\\.\pipe\exeki-<pid>`). Commands and events are line-delimited JSON.
 - Inside Roblox, the payload locates `ScriptContext` via `TaskScheduler`/`WaitingHybridScriptsJob`, resolves the client Luau state (`GetLuaStateForInstance`), and schedules execution on Roblox's task scheduler.
 - Scripts are compiled with the vendored Roblox-patched Luau compiler/encoder, loaded into a sandboxed thread with elevated capabilities for the executor thread, and deferred via `task.defer`.
+- Executor globals exposed to attached scripts include `print`/`warn`, `loadstring`/`load` (compile-from-source), and `HttpGet`/`httpget` (synchronous WinHTTP GET; http/https only, 15s timeout, 4 MiB response limit). Use `loadstring(HttpGet(url))()` for remote-script loaders; the Roblox `game:HttpGet` userdata method is not shimmed.
 - Detach closes the pipe and stops new commands. The mapped module is left idle (safe detach does not attempt to forcibly unmap code that the client may still reference).
 
 ## Safety / risk notes

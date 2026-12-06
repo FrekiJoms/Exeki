@@ -27,6 +27,8 @@
 
 #include "pipe.h"
 
+#include <winhttp.h>
+
 namespace exeki {
 namespace {
 
@@ -475,11 +477,215 @@ lua_State* find_lua_state(uint64_t script_context) {
     return state;
 }
 
+static std::wstring widen_utf8(const std::string& value) {
+    if (value.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+                                           static_cast<int>(value.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring wide(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
+                        static_cast<int>(value.size()), wide.data(), needed);
+    return wide;
+}
+
+struct HttpGetResult {
+    bool ok = false;
+    std::string body;
+    std::string error;
+};
+
+static HttpGetResult http_get(const std::string& url_utf8, size_t max_bytes) {
+    HttpGetResult out;
+    const std::wstring url = widen_utf8(url_utf8);
+    if (url.empty()) {
+        out.error = "HttpGet: URL must be valid UTF-8";
+        return out;
+    }
+
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    parts.dwSchemeLength = static_cast<DWORD>(-1);
+    parts.dwHostNameLength = static_cast<DWORD>(-1);
+    parts.dwUrlPathLength = static_cast<DWORD>(-1);
+    parts.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts)) {
+        out.error = "HttpGet: invalid URL";
+        return out;
+    }
+
+    const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
+    std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
+    const std::wstring extra(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+    path += extra;
+    if (path.empty()) path = L"/";
+
+    const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
+    if (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS) {
+        out.error = "HttpGet: only http/https URLs are supported";
+        return out;
+    }
+
+    const HINTERNET session = WinHttpOpen(L"Exeki/1.0",
+                                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                          WINHTTP_NO_PROXY_NAME,
+                                          WINHTTP_NO_PROXY_BYPASS,
+                                          0);
+    if (!session) {
+        out.error = "HttpGet: WinHttpOpen failed";
+        return out;
+    }
+    WinHttpSetTimeouts(session, 10000, 10000, 10000, 15000);
+
+    const HINTERNET conn = WinHttpConnect(session, host.c_str(), parts.nPort, 0);
+    if (!conn) {
+        WinHttpCloseHandle(session);
+        out.error = "HttpGet: connection failed";
+        return out;
+    }
+
+    const DWORD flags = secure ? WINHTTP_FLAG_SECURE : 0;
+    const HINTERNET req = WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr,
+                                             WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             flags);
+    if (!req) {
+        WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(session);
+        out.error = "HttpGet: could not create request";
+        return out;
+    }
+
+    const DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
+
+    BOOL ok = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (ok) ok = WinHttpReceiveResponse(req, nullptr);
+    if (!ok) {
+        const DWORD err = GetLastError();
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(session);
+        out.error = "HttpGet: request failed (WinHTTP " + std::to_string(err) + ")";
+        return out;
+    }
+
+    DWORD status = 0;
+    DWORD status_size = sizeof(status);
+    WinHttpQueryHeaders(req,
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX,
+                        &status,
+                        &status_size,
+                        WINHTTP_NO_HEADER_INDEX);
+
+    std::string body;
+    for (;;) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(req, &available)) {
+            WinHttpCloseHandle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            out.error = "HttpGet: failed reading response";
+            return out;
+        }
+        if (available == 0) break;
+        if (body.size() + static_cast<size_t>(available) > max_bytes) {
+            WinHttpCloseHandle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            out.error = "HttpGet: response exceeded " + std::to_string(max_bytes) + " byte limit";
+            return out;
+        }
+        const size_t offset = body.size();
+        body.resize(offset + available);
+        DWORD read = 0;
+        if (!WinHttpReadData(req, body.data() + offset, available, &read)) {
+            WinHttpCloseHandle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            out.error = "HttpGet: failed reading response body";
+            return out;
+        }
+        body.resize(offset + read);
+    }
+
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+
+    if (status >= 400) {
+        out.error = "HttpGet: HTTP " + std::to_string(status);
+        return out;
+    }
+
+    out.ok = true;
+    out.body = std::move(body);
+    return out;
+}
+
+int l_httpget(lua_State* L) {
+    // Accept both HttpGet(url) and game:HttpGet(url) (self, url).
+    int arg = 1;
+    if (lua_gettop(L) >= 2 && lua_type(L, 1) != LUA_TSTRING) {
+        arg = 2;
+    }
+    size_t len = 0;
+    const char* url_c = luaL_checklstring(L, arg, &len);
+    const std::string url(url_c, len);
+
+    const HttpGetResult result = http_get(url, 4 * 1024 * 1024);
+    if (!result.ok) {
+        lua_pushnil(L);
+        lua_pushlstring(L, result.error.data(), result.error.size());
+        return 2;
+    }
+
+    lua_pushlstring(L, result.body.data(), result.body.size());
+    return 1;
+}
+
+int l_loadstring(lua_State* L) {
+    size_t length = 0;
+    const char* source = luaL_checklstring(L, 1, &length);
+    const char* chunkname = luaL_optstring(L, 2, "=loadstring");
+
+    std::string bytecode;
+    try {
+        bytecode = compile_chunk(std::string(source, length));
+    } catch (const std::exception& ex) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "loadstring: %s", ex.what());
+        return 2;
+    } catch (...) {
+        lua_pushnil(L);
+        lua_pushstring(L, "loadstring: compile failed");
+        return 2;
+    }
+
+    const int load_status = luau_load(L, chunkname, bytecode.data(), bytecode.size(), 0);
+    if (load_status != LUA_OK) {
+        lua_pushnil(L);
+        lua_insert(L, -2);  // [nil, errmsg]
+        return 2;
+    }
+
+    Closure* closure = clvalue(L->top - 1);
+    if (closure && closure->l.p) {
+        set_proto_capabilities(closure->l.p);
+    }
+    return 1;
+}
+
 bool install_run_globals(lua_State* T, const std::shared_ptr<RunState>& state) {
     set_global(T, "print", l_print, &state->id);
     set_global(T, "warn", l_warn, &state->id);
     set_global(T, "__exeki_error", l_error, &state->id);
     set_global(T, "__exeki_done", l_done, &state->id);
+    set_global(T, "loadstring", l_loadstring, nullptr);
+    set_global(T, "load", l_loadstring, nullptr);
+    set_global(T, "HttpGet", l_httpget, nullptr);
+    set_global(T, "httpget", l_httpget, nullptr);
     return true;
 }
 
