@@ -55,6 +55,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
             return;
         }
 
+        set_status(args, static_cast<exeki::PayloadStatus>(11));
         const DWORD index = fn_tls_alloc();
         if (index == TLS_OUT_OF_INDEXES) {
             set_status(args, exeki::PayloadStatus::TlsFailure);
@@ -64,14 +65,17 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
             ? static_cast<size_t>(args->tls_raw_end_rva - args->tls_raw_start_rva)
             : 0;
         const size_t total = raw_size + static_cast<size_t>(args->tls_zero_fill);
+        set_status(args, static_cast<exeki::PayloadStatus>(12));
         void* block = fn_virtual_alloc(nullptr, total ? total : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (!block) {
             set_status(args, exeki::PayloadStatus::TlsFailure);
             return;
         }
+        set_status(args, static_cast<exeki::PayloadStatus>(13));
         if (raw_size) copy_bytes(block, reinterpret_cast<const void*>(base + args->tls_raw_start_rva), raw_size);
         if (total > raw_size) zero_bytes(static_cast<uint8_t*>(block) + raw_size, total - raw_size);
         *reinterpret_cast<DWORD*>(base + args->tls_index_rva) = index;
+        set_status(args, static_cast<exeki::PayloadStatus>(14));
         if (!fn_tls_set_value(index, block)) {
             set_status(args, exeki::PayloadStatus::TlsFailure);
             return;
@@ -81,6 +85,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
             auto** callbacks = *reinterpret_cast<PIMAGE_TLS_CALLBACK**>(base + args->tls_callbacks_rva);
             if (callbacks) {
                 for (size_t index_callback = 0; callbacks[index_callback]; ++index_callback) {
+                    set_status(args, static_cast<exeki::PayloadStatus>(15));
                     callbacks[index_callback](reinterpret_cast<PVOID>(base), DLL_PROCESS_ATTACH, nullptr);
                 }
             }
