@@ -131,7 +131,6 @@ target_link_libraries(exeki-payload PRIVATE
   exeki-luau-ast
   exeki-luau-bytecode
   exeki-luau-common
-  winhttp
 )
 target_compile_features(exeki-payload PRIVATE cxx_std_17)
 target_compile_definitions(exeki-payload PRIVATE EXEKI_PAYLOAD_BUILD=1 NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

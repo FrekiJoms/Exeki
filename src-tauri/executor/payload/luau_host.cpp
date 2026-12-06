@@ -502,13 +502,51 @@ static HttpGetResult http_get(const std::string& url_utf8, size_t max_bytes) {
         return out;
     }
 
+    HMODULE winhttp = GetModuleHandleW(L"winhttp.dll");
+    if (!winhttp) winhttp = LoadLibraryW(L"winhttp.dll");
+    if (!winhttp) {
+        out.error = "HttpGet: winhttp.dll is unavailable";
+        return out;
+    }
+
+    using FnOpen = HINTERNET(WINAPI*)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
+    using FnCrackUrl = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPURL_COMPONENTS);
+    using FnConnect = HINTERNET(WINAPI*)(HINTERNET, LPCWSTR, INTERNET_PORT, DWORD);
+    using FnOpenRequest = HINTERNET(WINAPI*)(HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR*, DWORD);
+    using FnSetOption = BOOL(WINAPI*)(HINTERNET, DWORD, LPVOID, DWORD);
+    using FnSetTimeouts = BOOL(WINAPI*)(HINTERNET, int, int, int, int);
+    using FnSendRequest = BOOL(WINAPI*)(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
+    using FnReceiveResponse = BOOL(WINAPI*)(HINTERNET, LPVOID);
+    using FnQueryHeaders = BOOL(WINAPI*)(HINTERNET, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD);
+    using FnQueryDataAvailable = BOOL(WINAPI*)(HINTERNET, LPDWORD);
+    using FnReadData = BOOL(WINAPI*)(HINTERNET, LPVOID, DWORD, LPDWORD);
+    using FnCloseHandle = BOOL(WINAPI*)(HINTERNET);
+
+    auto pOpen = reinterpret_cast<FnOpen>(GetProcAddress(winhttp, "WinHttpOpen"));
+    auto pCrackUrl = reinterpret_cast<FnCrackUrl>(GetProcAddress(winhttp, "WinHttpCrackUrl"));
+    auto pConnect = reinterpret_cast<FnConnect>(GetProcAddress(winhttp, "WinHttpConnect"));
+    auto pOpenRequest = reinterpret_cast<FnOpenRequest>(GetProcAddress(winhttp, "WinHttpOpenRequest"));
+    auto pSetOption = reinterpret_cast<FnSetOption>(GetProcAddress(winhttp, "WinHttpSetOption"));
+    auto pSetTimeouts = reinterpret_cast<FnSetTimeouts>(GetProcAddress(winhttp, "WinHttpSetTimeouts"));
+    auto pSendRequest = reinterpret_cast<FnSendRequest>(GetProcAddress(winhttp, "WinHttpSendRequest"));
+    auto pReceiveResponse = reinterpret_cast<FnReceiveResponse>(GetProcAddress(winhttp, "WinHttpReceiveResponse"));
+    auto pQueryHeaders = reinterpret_cast<FnQueryHeaders>(GetProcAddress(winhttp, "WinHttpQueryHeaders"));
+    auto pQueryDataAvailable = reinterpret_cast<FnQueryDataAvailable>(GetProcAddress(winhttp, "WinHttpQueryDataAvailable"));
+    auto pReadData = reinterpret_cast<FnReadData>(GetProcAddress(winhttp, "WinHttpReadData"));
+    auto pCloseHandle = reinterpret_cast<FnCloseHandle>(GetProcAddress(winhttp, "WinHttpCloseHandle"));
+    if (!pOpen || !pCrackUrl || !pConnect || !pOpenRequest || !pSetOption || !pSetTimeouts ||
+        !pSendRequest || !pReceiveResponse || !pQueryHeaders || !pQueryDataAvailable || !pReadData || !pCloseHandle) {
+        out.error = "HttpGet: WinHTTP exports are unavailable";
+        return out;
+    }
+
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof(parts);
     parts.dwSchemeLength = static_cast<DWORD>(-1);
     parts.dwHostNameLength = static_cast<DWORD>(-1);
     parts.dwUrlPathLength = static_cast<DWORD>(-1);
     parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts)) {
+    if (!pCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts)) {
         out.error = "HttpGet: invalid URL";
         return out;
     }
@@ -525,94 +563,94 @@ static HttpGetResult http_get(const std::string& url_utf8, size_t max_bytes) {
         return out;
     }
 
-    const HINTERNET session = WinHttpOpen(L"Exeki/1.0",
-                                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                          WINHTTP_NO_PROXY_NAME,
-                                          WINHTTP_NO_PROXY_BYPASS,
-                                          0);
+    const HINTERNET session = pOpen(L"Exeki/1.0",
+                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                    WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS,
+                                    0);
     if (!session) {
         out.error = "HttpGet: WinHttpOpen failed";
         return out;
     }
-    WinHttpSetTimeouts(session, 10000, 10000, 10000, 15000);
+    pSetTimeouts(session, 10000, 10000, 10000, 15000);
 
-    const HINTERNET conn = WinHttpConnect(session, host.c_str(), parts.nPort, 0);
+    const HINTERNET conn = pConnect(session, host.c_str(), parts.nPort, 0);
     if (!conn) {
-        WinHttpCloseHandle(session);
+        pCloseHandle(session);
         out.error = "HttpGet: connection failed";
         return out;
     }
 
     const DWORD flags = secure ? WINHTTP_FLAG_SECURE : 0;
-    const HINTERNET req = WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr,
-                                             WINHTTP_NO_REFERER,
-                                             WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                             flags);
+    const HINTERNET req = pOpenRequest(conn, L"GET", path.c_str(), nullptr,
+                                       WINHTTP_NO_REFERER,
+                                       WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                       flags);
     if (!req) {
-        WinHttpCloseHandle(conn);
-        WinHttpCloseHandle(session);
+        pCloseHandle(conn);
+        pCloseHandle(session);
         out.error = "HttpGet: could not create request";
         return out;
     }
 
-    const DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, const_cast<DWORD*>(&redirect_policy), sizeof(redirect_policy));
+    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    pSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
 
-    BOOL ok = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
-    if (ok) ok = WinHttpReceiveResponse(req, nullptr);
+    BOOL ok = pSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (ok) ok = pReceiveResponse(req, nullptr);
     if (!ok) {
         const DWORD err = GetLastError();
-        WinHttpCloseHandle(req);
-        WinHttpCloseHandle(conn);
-        WinHttpCloseHandle(session);
+        pCloseHandle(req);
+        pCloseHandle(conn);
+        pCloseHandle(session);
         out.error = "HttpGet: request failed (WinHTTP " + std::to_string(err) + ")";
         return out;
     }
 
     DWORD status = 0;
     DWORD status_size = sizeof(status);
-    WinHttpQueryHeaders(req,
-                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX,
-                        &status,
-                        &status_size,
-                        WINHTTP_NO_HEADER_INDEX);
+    pQueryHeaders(req,
+                  WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                  WINHTTP_HEADER_NAME_BY_INDEX,
+                  &status,
+                  &status_size,
+                  WINHTTP_NO_HEADER_INDEX);
 
     std::string body;
     for (;;) {
         DWORD available = 0;
-        if (!WinHttpQueryDataAvailable(req, &available)) {
-            WinHttpCloseHandle(req);
-            WinHttpCloseHandle(conn);
-            WinHttpCloseHandle(session);
+        if (!pQueryDataAvailable(req, &available)) {
+            pCloseHandle(req);
+            pCloseHandle(conn);
+            pCloseHandle(session);
             out.error = "HttpGet: failed reading response";
             return out;
         }
         if (available == 0) break;
         if (body.size() + static_cast<size_t>(available) > max_bytes) {
-            WinHttpCloseHandle(req);
-            WinHttpCloseHandle(conn);
-            WinHttpCloseHandle(session);
+            pCloseHandle(req);
+            pCloseHandle(conn);
+            pCloseHandle(session);
             out.error = "HttpGet: response exceeded " + std::to_string(max_bytes) + " byte limit";
             return out;
         }
         const size_t offset = body.size();
         body.resize(offset + available);
         DWORD read = 0;
-        if (!WinHttpReadData(req, body.data() + offset, available, &read)) {
-            WinHttpCloseHandle(req);
-            WinHttpCloseHandle(conn);
-            WinHttpCloseHandle(session);
+        if (!pReadData(req, body.data() + offset, available, &read)) {
+            pCloseHandle(req);
+            pCloseHandle(conn);
+            pCloseHandle(session);
             out.error = "HttpGet: failed reading response body";
             return out;
         }
         body.resize(offset + read);
     }
 
-    WinHttpCloseHandle(req);
-    WinHttpCloseHandle(conn);
-    WinHttpCloseHandle(session);
+    pCloseHandle(req);
+    pCloseHandle(conn);
+    pCloseHandle(session);
 
     if (status >= 400) {
         out.error = "HttpGet: HTTP " + std::to_string(status);
