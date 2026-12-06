@@ -556,7 +556,7 @@ static HttpGetResult http_get(const std::string& url_utf8, size_t max_bytes) {
     }
 
     const DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, const_cast<DWORD*>(&redirect_policy), sizeof(redirect_policy));
 
     BOOL ok = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                  WINHTTP_NO_REQUEST_DATA, 0, 0, 0);

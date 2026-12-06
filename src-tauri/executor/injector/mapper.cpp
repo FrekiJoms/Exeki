@@ -102,6 +102,7 @@ bool build_image(const pe::Image& source, uint64_t remote_base, std::vector<uint
 
 bool resolve_one_import(HANDLE process, const std::vector<RemoteModule>& modules, const char* dll, const char* name,
                         uint16_t ordinal, uint64_t& address, std::string& error) {
+    (void)process;
     HMODULE local = LoadLibraryA(dll);
     if (!local) {
         error = last_error((std::string("LoadLibrary(") + dll + ")").c_str());
@@ -422,13 +423,13 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
         const uint64_t remote_status = control.address + kStatusOffset;
         const uint64_t remote_stub = stub_page.address;
 
-        if (!write_remote(process, remote_context, &saved, sizeof(saved), last_error)) {
+        if (!write_remote(process, remote_context, &saved, sizeof(saved), last_error_text)) {
             ResumeThread(thread);
             resume_others();
             continue;
         }
         const uint32_t pending = kStatusPending;
-        if (!write_remote(process, remote_status, &pending, sizeof(pending), last_error)) {
+        if (!write_remote(process, remote_status, &pending, sizeof(pending), last_error_text)) {
             ResumeThread(thread);
             resume_others();
             continue;
@@ -437,7 +438,7 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
         args.saved_context = remote_context;
         args.stub_base = remote_stub;
         args.status = remote_status;
-        if (!write_remote(process, args.args_base, &args, sizeof(args), last_error)) {
+        if (!write_remote(process, args.args_base, &args, sizeof(args), last_error_text)) {
             ResumeThread(thread);
             resume_others();
             continue;
@@ -445,7 +446,7 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
 
         const std::vector<uint8_t> stub = build_stub(args.image_base, args.args_base, args.bootstrap, remote_status,
                                                      remote_context, args.nt_continue);
-        if (!write_remote(process, remote_stub, stub.data(), stub.size(), last_error)) {
+        if (!write_remote(process, remote_stub, stub.data(), stub.size(), last_error_text)) {
             ResumeThread(thread);
             resume_others();
             continue;
