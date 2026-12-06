@@ -8,7 +8,7 @@ namespace exeki {
 // addresses are absolute addresses in the target process unless the field name
 // explicitly contains "rva". The structure must stay POD and pointer aligned.
 constexpr uint32_t kLaunchMagic = 0x4558454B;  // 'EXEK'
-constexpr uint32_t kLaunchVersion = 4;
+constexpr uint32_t kLaunchVersion = 5;
 constexpr uint32_t kFlagWhitelist = 1u << 0;
 constexpr uint32_t kFlagEraseHeaders = 1u << 1;
 constexpr uint32_t kFlagStealthThreads = 1u << 2;
@@ -93,6 +93,12 @@ struct LaunchArgs {
     uint64_t args_base = 0;
     uint32_t args_size = 0;
     uint32_t reserved4 = 0;
+
+    // Critical bootstrap imports resolved by the injector. This avoids relying
+    // on import-table resolution for the first calls inside the mapped image.
+    uint64_t fn_tls_alloc = 0;
+    uint64_t fn_tls_set_value = 0;
+    uint64_t fn_virtual_alloc = 0;
 };
 
 static_assert(sizeof(LaunchArgs) % 8 == 0, "LaunchArgs must stay pointer aligned");

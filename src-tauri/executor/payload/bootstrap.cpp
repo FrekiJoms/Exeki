@@ -44,7 +44,18 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
     // other thread-local state.
     // ------------------------------------------------------------------
     if (args->tls_index_rva) {
-        const DWORD index = TlsAlloc();
+        using FnTlsAlloc = DWORD(WINAPI*)();
+        using FnTlsSetValue = BOOL(WINAPI*)(DWORD, LPVOID);
+        using FnVirtualAlloc = LPVOID(WINAPI*)(LPVOID, SIZE_T, DWORD, DWORD);
+        auto fn_tls_alloc = reinterpret_cast<FnTlsAlloc>(args->fn_tls_alloc);
+        auto fn_tls_set_value = reinterpret_cast<FnTlsSetValue>(args->fn_tls_set_value);
+        auto fn_virtual_alloc = reinterpret_cast<FnVirtualAlloc>(args->fn_virtual_alloc);
+        if (!fn_tls_alloc || !fn_tls_set_value || !fn_virtual_alloc) {
+            set_status(args, exeki::PayloadStatus::TlsFailure);
+            return;
+        }
+
+        const DWORD index = fn_tls_alloc();
         if (index == TLS_OUT_OF_INDEXES) {
             set_status(args, exeki::PayloadStatus::TlsFailure);
             return;
@@ -53,7 +64,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
             ? static_cast<size_t>(args->tls_raw_end_rva - args->tls_raw_start_rva)
             : 0;
         const size_t total = raw_size + static_cast<size_t>(args->tls_zero_fill);
-        void* block = VirtualAlloc(nullptr, total ? total : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        void* block = fn_virtual_alloc(nullptr, total ? total : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (!block) {
             set_status(args, exeki::PayloadStatus::TlsFailure);
             return;
@@ -61,7 +72,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
         if (raw_size) copy_bytes(block, reinterpret_cast<const void*>(base + args->tls_raw_start_rva), raw_size);
         if (total > raw_size) zero_bytes(static_cast<uint8_t*>(block) + raw_size, total - raw_size);
         *reinterpret_cast<DWORD*>(base + args->tls_index_rva) = index;
-        if (!TlsSetValue(index, block)) {
+        if (!fn_tls_set_value(index, block)) {
             set_status(args, exeki::PayloadStatus::TlsFailure);
             return;
         }

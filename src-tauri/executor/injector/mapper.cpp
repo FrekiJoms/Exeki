@@ -565,6 +565,13 @@ bool inject(HANDLE process, const std::vector<RemoteModule>& modules, const Inje
     std::string optional_error;
     uint64_t rtl_delete = remote_proc_address(process, modules, "ntdll.dll", "RtlDeleteFunctionTable", optional_error);
 
+    uint64_t fn_tls_alloc = remote_proc_address(process, modules, "kernel32.dll", "TlsAlloc", error);
+    if (!fn_tls_alloc) return false;
+    uint64_t fn_tls_set_value = remote_proc_address(process, modules, "kernel32.dll", "TlsSetValue", error);
+    if (!fn_tls_set_value) return false;
+    uint64_t fn_virtual_alloc = remote_proc_address(process, modules, "kernel32.dll", "VirtualAlloc", error);
+    if (!fn_virtual_alloc) return false;
+
     void* allocated = VirtualAllocEx(process, reinterpret_cast<LPVOID>(image.preferred_base), image.size_of_image,
                                      MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!allocated) {
@@ -618,6 +625,9 @@ bool inject(HANDLE process, const std::vector<RemoteModule>& modules, const Inje
     args.nt_continue = nt_continue;
     args.rtl_add_function_table = rtl_add;
     args.rtl_delete_function_table = rtl_delete;
+    args.fn_tls_alloc = fn_tls_alloc;
+    args.fn_tls_set_value = fn_tls_set_value;
+    args.fn_virtual_alloc = fn_virtual_alloc;
     args.args_base = args_alloc.address;
     args.args_size = kArgsSize;
     args.tls_index_rva = image.tls.index_rva;
