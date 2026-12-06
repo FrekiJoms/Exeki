@@ -171,7 +171,8 @@ int l_print(lua_State* L) {
     const std::shared_ptr<RunState> state = find_run(id);
     if (!state) return 0;
     if (state->cancelled.load(std::memory_order_relaxed)) {
-        return luaL_error(L, "__exeki_cancelled");
+        luaL_error(L, "__exeki_cancelled");
+        return 0;
     }
 
     std::string text;
@@ -197,7 +198,8 @@ int l_warn(lua_State* L) {
     const std::shared_ptr<RunState> state = find_run(id);
     if (!state) return 0;
     if (state->cancelled.load(std::memory_order_relaxed)) {
-        return luaL_error(L, "__exeki_cancelled");
+        luaL_error(L, "__exeki_cancelled");
+        return 0;
     }
 
     std::string text;

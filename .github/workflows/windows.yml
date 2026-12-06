@@ -30,9 +30,13 @@ jobs:
       - name: Build Roblox executor
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           cmake -S src-tauri/executor -B src-tauri/executor/build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build src-tauri/executor/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir src-tauri/executor/build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: npm ci
       - run: npm run build
       - run: npm run tauri -- build
