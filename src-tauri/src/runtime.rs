@@ -62,18 +62,28 @@ pub fn run_script(source: String, app: AppHandle, state: State<'_, AppState>) ->
     let mut child = Command::new(worker)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|error| format!("Could not start local Luau worker: {error}"))?;
-    let job = JobHandle::for_child(&child, MAX_MEMORY)?;
+    let job = Arc::new(JobHandle::for_child(&child, MAX_MEMORY)?);
     let stdin = child.stdin.take().ok_or_else(|| "Worker input pipe is unavailable.".to_string())?;
-    let control = Arc::new(RunControl::Local { child: Arc::new(Mutex::new(child)), job: Arc::new(job), stopped: Arc::new(AtomicBool::new(false)) });
+    let control = Arc::new(RunControl::Local {
+        child: Arc::new(Mutex::new(child)),
+        job: job.clone(),
+        stopped: Arc::new(AtomicBool::new(false)),
+    });
     {
         let mut runs = state.runs.lock().map_err(|_| "Run state is unavailable.".to_string())?;
-        if !runs.is_empty() { return Err("Only one script can run at a time.".into()); }
+        if !runs.is_empty() {
+            return Err("Only one script can run at a time.".into());
+        }
         runs.insert(id.clone(), control.clone());
     }
 
     let mut stdin = stdin;
-    if let Err(error) = stdin.write_all(&request).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()) {
-        let _ = job_handle.terminate();
+    if let Err(error) = stdin
+        .write_all(&request)
+        .and_then(|_| stdin.write_all(b"\n"))
+        .and_then(|_| stdin.flush())
+    {
+        let _ = job.terminate();
         state.runs.lock().ok().map(|mut runs| runs.remove(&id));
         return Err(format!("Could not send source to Luau worker: {error}"));
     }
@@ -235,8 +245,12 @@ impl JobHandle {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{
             Foundation::{CloseHandle, GetLastError, HANDLE},
-            System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, SetInformationJobObject},
+            System::JobObjects::{AssignProcessToJobObject, JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, SetInformationJobObject},
         };
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateJobObjectW(lp_job_attributes: *const core::ffi::c_void, lp_name: *const u16) -> HANDLE;
+        }
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if handle.is_null() { return Err(format!("Could not create worker Job Object ({}).", GetLastError())); }
