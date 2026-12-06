@@ -376,10 +376,18 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
         resume_others();
         return false;
     }
+    RemoteAllocation stub_page;
+    stub_page.process = process;
+    stub_page.address = remote_alloc(process, kControlSize, PAGE_READWRITE, error);
+    if (!stub_page.address) {
+        ResumeThread(thread);
+        resume_others();
+        return false;
+    }
 
     const uint64_t remote_context = control.address + kContextOffset;
     const uint64_t remote_status = control.address + kStatusOffset;
-    const uint64_t remote_stub = control.address + kStubOffset;
+    const uint64_t remote_stub = stub_page.address;
 
     if (!write_remote(process, remote_context, &saved, sizeof(saved), error)) {
         ResumeThread(thread);
@@ -457,11 +465,12 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
         return false;
     }
 
-    // The control/stack pages contain the context that the hijacked thread
-    // needs while NtContinue unwinds. They are small and intentionally left in
-    // the target rather than risking use-after-free during teardown.
+    // The control/stack/stub pages contain state the hijacked thread may
+    // still reference while NtContinue unwinds. They are small and intentionally
+    // left in the target rather than risking use-after-free during teardown.
     control.owned = false;
     stack.owned = false;
+    stub_page.owned = false;
     return true;
 }
 
