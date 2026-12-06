@@ -248,7 +248,7 @@ impl JobHandle {
             System::JobObjects::{AssignProcessToJobObject, JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, SetInformationJobObject},
         };
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn CreateJobObjectW(lp_job_attributes: *const core::ffi::c_void, lp_name: *const u16) -> HANDLE;
         }
         unsafe {
