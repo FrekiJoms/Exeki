@@ -58,6 +58,17 @@ export default function App() {
   const outputCount = output.length;
   const problemCount = output.filter((line) => line.kind.includes("error") || line.kind === "limit_exceeded").length;
 
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const saveActiveRef = useRef<() => Promise<void>>(async () => {});
+  const runActiveRef = useRef<() => Promise<void>>(async () => {});
+
   const addLine = useCallback((kind: string, text: string) => {
     setOutput((current) => {
       const next = [...current, { id: ++sequence.current, kind, text, time: timestamp() }];
@@ -130,8 +141,8 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.key === "s") { event.preventDefault(); void saveActive(); }
-      if (event.ctrlKey && event.key === "Enter") { event.preventDefault(); void runActive(); }
+      if (event.ctrlKey && event.key.toLowerCase() === "s") { event.preventDefault(); void saveActiveRef.current(); }
+      if (event.ctrlKey && event.key === "Enter") { event.preventDefault(); void runActiveRef.current(); }
       if (event.shiftKey && event.key === "F5") { event.preventDefault(); void stopRun(); }
     };
     window.addEventListener("keydown", onKey);
@@ -274,6 +285,9 @@ export default function App() {
     catch (error) { addLine("runtime_error", `Could not stop run: ${String(error)}`); }
   }
 
+  saveActiveRef.current = saveActive;
+  runActiveRef.current = runActive;
+
   function newTab() {
     const path = `untitled://${crypto.randomUUID()}.luau`;
     const tab = { path, name: "untitled.luau", content: "", saved: "", dirty: false };
@@ -339,8 +353,8 @@ export default function App() {
       colors: { "editor.background": "#10141b", "editor.foreground": "#dce2eb", "editorLineNumber.foreground": "#48515f", "editorLineNumber.activeForeground": "#94a1b3", "editorCursor.foreground": "#8bd3d2", "editor.selectionBackground": "#29404a", "editor.lineHighlightBackground": "#171e27", "editorIndentGuide.background1": "#202833", "editorIndentGuide.activeBackground1": "#34424c", "editorBracketHighlight.foreground1": "#8bd3d2", "editorBracketHighlight.foreground2": "#b8a7e5", "editorBracketHighlight.foreground3": "#d5bb86" },
     });
     monaco.editor.setTheme("exeki-night");
-    editor.addAction({ id: "exeki-run", label: "Run script", keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter], run: () => void runActive() });
-    editor.addAction({ id: "exeki-save", label: "Save file", keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS], run: () => void saveActive() });
+    editor.addAction({ id: "exeki-run", label: "Run script", keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter], run: () => void runActiveRef.current() });
+    editor.addAction({ id: "exeki-save", label: "Save file", keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS], run: () => void saveActiveRef.current() });
   };
 
   return <main className="window-shell">

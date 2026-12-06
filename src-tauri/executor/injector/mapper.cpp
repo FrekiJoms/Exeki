@@ -248,25 +248,35 @@ std::vector<ThreadInfo> snapshot_threads(DWORD pid) {
     return threads;
 }
 
-DWORD select_thread(DWORD pid, const std::vector<RemoteModule>& modules) {
+std::vector<DWORD> select_threads(DWORD pid, const std::vector<RemoteModule>& modules) {
     std::vector<ThreadInfo> threads = snapshot_threads(pid);
-    if (threads.empty()) return 0;
+    if (threads.empty()) return {};
 
     std::sort(threads.begin(), threads.end(), [](const ThreadInfo& left, const ThreadInfo& right) {
         return left.created < right.created;
     });
-    // The oldest thread is normally the game's main/render thread. Prefer a
-    // later ntdll-started worker, which is usually parked in a wait.
-    const size_t begin = threads.size() > 1 ? 1 : 0;
-    DWORD best = 0;
-    for (size_t index = begin; index < threads.size(); ++index) {
+
+    std::vector<DWORD> candidates;
+    const RemoteModule* ntdll = find_module(modules, "ntdll.dll");
+
+    // Prefer ntdll-started worker threads (often parked in waits).
+    for (size_t index = 1; index < threads.size(); ++index) {
         const ThreadInfo& info = threads[index];
-        if (const RemoteModule* ntdll = find_module(modules, "ntdll.dll")) {
-            if (info.start >= ntdll->base && info.start < ntdll->base + ntdll->size) return info.id;
+        if (ntdll && info.start >= ntdll->base && info.start < ntdll->base + ntdll->size) {
+            candidates.push_back(info.id);
         }
-        if (!best) best = info.id;
     }
-    return best;
+    // Then any non-oldest thread.
+    for (size_t index = 1; index < threads.size(); ++index) {
+        const DWORD id = threads[index].id;
+        if (std::find(candidates.begin(), candidates.end(), id) == candidates.end()) candidates.push_back(id);
+    }
+    // Last resort: oldest thread.
+    if (!threads.empty()) {
+        const DWORD oldest = threads.front().id;
+        if (std::find(candidates.begin(), candidates.end(), oldest) == candidates.end()) candidates.push_back(oldest);
+    }
+    return candidates;
 }
 
 struct HandleGuard {
@@ -328,166 +338,182 @@ std::vector<uint8_t> build_stub(uint64_t image_base, uint64_t args_base, uint64_
 bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, LaunchArgs& args, bool suspend_all,
                    std::string& error) {
     const DWORD pid = GetProcessId(process);
-    const DWORD thread_id = select_thread(pid, modules);
-    if (!thread_id) {
+    const std::vector<DWORD> candidates = select_threads(pid, modules);
+    if (candidates.empty()) {
         error = "No suitable target thread was found.";
         return false;
     }
-    HANDLE thread = OpenThread(
-        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
-        FALSE, thread_id);
-    if (!thread) {
-        error = last_error("OpenThread");
-        return false;
-    }
-    HandleGuard thread_guard{thread};
 
-    std::vector<HANDLE> suspended;
-    if (suspend_all) {
-        for (const ThreadInfo& info : snapshot_threads(pid)) {
-            if (info.id == thread_id) continue;
-            HANDLE other = OpenThread(THREAD_SUSPEND_RESUME, FALSE, info.id);
-            if (!other) continue;
-            if (SuspendThread(other) != static_cast<DWORD>(-1)) suspended.push_back(other);
-            else CloseHandle(other);
+    std::string last_error_text;
+    size_t attempts = 0;
+    for (const DWORD thread_id : candidates) {
+        if (attempts >= 8) break;
+        ++attempts;
+
+        HANDLE thread = OpenThread(
+            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
+            FALSE, thread_id);
+        if (!thread) {
+            last_error_text = last_error("OpenThread");
+            continue;
         }
-    }
-    auto resume_others = [&]() {
-        for (HANDLE other : suspended) {
-            ResumeThread(other);
-            CloseHandle(other);
+        HandleGuard thread_guard{thread};
+
+        std::vector<HANDLE> suspended;
+        if (suspend_all) {
+            for (const ThreadInfo& info : snapshot_threads(pid)) {
+                if (info.id == thread_id) continue;
+                HANDLE other = OpenThread(THREAD_SUSPEND_RESUME, FALSE, info.id);
+                if (!other) continue;
+                if (SuspendThread(other) != static_cast<DWORD>(-1)) suspended.push_back(other);
+                else CloseHandle(other);
+            }
         }
-        suspended.clear();
-    };
+        auto resume_others = [&]() {
+            for (HANDLE other : suspended) {
+                ResumeThread(other);
+                CloseHandle(other);
+            }
+            suspended.clear();
+        };
 
-    if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
-        error = last_error("SuspendThread");
-        resume_others();
-        return false;
-    }
-
-    CONTEXT context{};
-    context.ContextFlags = CONTEXT_FULL;
-    if (!GetThreadContext(thread, &context)) {
-        error = last_error("GetThreadContext");
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-    const CONTEXT saved = context;
-
-    RemoteAllocation control;
-    control.process = process;
-    control.address = remote_alloc(process, kControlSize, PAGE_READWRITE, error);
-    if (!control.address) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-    RemoteAllocation stack;
-    stack.process = process;
-    stack.address = remote_alloc(process, kStackSize, PAGE_READWRITE, error);
-    if (!stack.address) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-    RemoteAllocation stub_page;
-    stub_page.process = process;
-    stub_page.address = remote_alloc(process, kControlSize, PAGE_READWRITE, error);
-    if (!stub_page.address) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-
-    const uint64_t remote_context = control.address + kContextOffset;
-    const uint64_t remote_status = control.address + kStatusOffset;
-    const uint64_t remote_stub = stub_page.address;
-
-    if (!write_remote(process, remote_context, &saved, sizeof(saved), error)) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-    const uint32_t pending = kStatusPending;
-    if (!write_remote(process, remote_status, &pending, sizeof(pending), error)) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-
-    args.saved_context = remote_context;
-    args.stub_base = remote_stub;
-    args.status = remote_status;
-    if (!write_remote(process, args.args_base, &args, sizeof(args), error)) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-
-    const std::vector<uint8_t> stub = build_stub(args.image_base, args.args_base, args.bootstrap, remote_status,
-                                                 remote_context, args.nt_continue);
-    if (!write_remote(process, remote_stub, stub.data(), stub.size(), error)) {
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-    DWORD old_protect = 0;
-    if (!VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote_stub), 0x1000, PAGE_EXECUTE_READ, &old_protect)) {
-        error = last_error("VirtualProtectEx(stub)");
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-
-    const uint64_t stack_top = (stack.address + kStackSize - 0x20) & ~static_cast<uint64_t>(0xF);
-    CONTEXT redirected = saved;
-    redirected.Rip = remote_stub;
-    redirected.Rsp = stack_top;
-    if (!SetThreadContext(thread, &redirected)) {
-        error = last_error("SetThreadContext");
-        ResumeThread(thread);
-        resume_others();
-        return false;
-    }
-    ResumeThread(thread);
-
-    const auto deadline = GetTickCount64() + 20000;
-    uint32_t observed = pending;
-    for (;;) {
-        if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(remote_status), &observed, sizeof(observed), nullptr)) {
-            observed = pending;
+        if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
+            last_error_text = last_error("SuspendThread");
+            resume_others();
+            continue;
         }
-        if (observed != kStatusPending && observed != kStatusRunning) break;
-        if (GetTickCount64() >= deadline) {
-            SuspendThread(thread);
-            SetThreadContext(thread, &saved);
+
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_FULL;
+        if (!GetThreadContext(thread, &context)) {
+            last_error_text = last_error("GetThreadContext");
             ResumeThread(thread);
             resume_others();
-            error = "Timed out while waiting for the payload bootstrap (status=" + std::to_string(observed) + ").";
-            return false;
+            continue;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const CONTEXT saved = context;
+
+        RemoteAllocation control;
+        control.process = process;
+        control.address = remote_alloc(process, kControlSize, PAGE_READWRITE, last_error_text);
+        if (!control.address) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+        RemoteAllocation stack;
+        stack.process = process;
+        stack.address = remote_alloc(process, kStackSize, PAGE_READWRITE, last_error_text);
+        if (!stack.address) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+        RemoteAllocation stub_page;
+        stub_page.process = process;
+        stub_page.address = remote_alloc(process, kControlSize, PAGE_READWRITE, last_error_text);
+        if (!stub_page.address) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+
+        const uint64_t remote_context = control.address + kContextOffset;
+        const uint64_t remote_status = control.address + kStatusOffset;
+        const uint64_t remote_stub = stub_page.address;
+
+        if (!write_remote(process, remote_context, &saved, sizeof(saved), last_error)) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+        const uint32_t pending = kStatusPending;
+        if (!write_remote(process, remote_status, &pending, sizeof(pending), last_error)) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+
+        args.saved_context = remote_context;
+        args.stub_base = remote_stub;
+        args.status = remote_status;
+        if (!write_remote(process, args.args_base, &args, sizeof(args), last_error)) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+
+        const std::vector<uint8_t> stub = build_stub(args.image_base, args.args_base, args.bootstrap, remote_status,
+                                                     remote_context, args.nt_continue);
+        if (!write_remote(process, remote_stub, stub.data(), stub.size(), last_error)) {
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+        DWORD old_protect = 0;
+        if (!VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote_stub), 0x1000, PAGE_EXECUTE_READ, &old_protect)) {
+            last_error_text = last_error("VirtualProtectEx(stub)");
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+
+        const uint64_t stack_top = (stack.address + kStackSize - 0x20) & ~static_cast<uint64_t>(0xF);
+        CONTEXT redirected = saved;
+        redirected.Rip = remote_stub;
+        redirected.Rsp = stack_top;
+        if (!SetThreadContext(thread, &redirected)) {
+            last_error_text = last_error("SetThreadContext");
+            ResumeThread(thread);
+            resume_others();
+            continue;
+        }
+        ResumeThread(thread);
+
+        const auto deadline = GetTickCount64() + 2500;
+        uint32_t observed = pending;
+        for (;;) {
+            if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(remote_status), &observed, sizeof(observed), nullptr)) {
+                observed = pending;
+            }
+            if (observed != kStatusPending && observed != kStatusRunning) break;
+            if (GetTickCount64() >= deadline) {
+                SuspendThread(thread);
+                SetThreadContext(thread, &saved);
+                ResumeThread(thread);
+                resume_others();
+                last_error_text = "Timed out while waiting for the payload bootstrap (status=" + std::to_string(observed) + ").";
+                // Pending means the stub never executed; try another thread.
+                // Running means stub executed but bootstrap hung; no point trying more threads.
+                if (observed == kStatusRunning) {
+                    error = last_error_text;
+                    return false;
+                }
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        resume_others();
+
+        if (observed != kStatusPending && observed != kStatusRunning) {
+            if (observed != static_cast<uint32_t>(PayloadStatus::Ok)) {
+                error = "Payload bootstrap failed with status " + std::to_string(observed) + ".";
+                return false;
+            }
+
+            control.owned = false;
+            stack.owned = false;
+            stub_page.owned = false;
+            return true;
+        }
+        // timed out on Pending -> try next candidate
+        continue;
     }
 
-    // NtContinue runs immediately after the status write. Give the hijacked
-    // thread a moment to leave the stub before the injector exits.
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    resume_others();
-
-    if (observed != static_cast<uint32_t>(PayloadStatus::Ok)) {
-        error = "Payload bootstrap failed with status " + std::to_string(observed) + ".";
-        return false;
-    }
-
-    // The control/stack/stub pages contain state the hijacked thread may
-    // still reference while NtContinue unwinds. They are small and intentionally
-    // left in the target rather than risking use-after-free during teardown.
-    control.owned = false;
-    stack.owned = false;
-    stub_page.owned = false;
-    return true;
+    error = last_error_text.empty() ? "Payload bootstrap did not execute on any candidate thread." : last_error_text;
+    return false;
 }
 
 bool erase_headers(HANDLE process, uint64_t image_base, std::string& error) {
