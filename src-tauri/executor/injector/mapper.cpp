@@ -477,10 +477,7 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
             if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(remote_status), &observed, sizeof(observed), nullptr)) {
                 observed = pending;
             }
-            const bool progress = (observed == kStatusPending || observed == kStatusRunning ||
-                                   observed == static_cast<uint32_t>(PayloadStatus::TlsReady) ||
-                                   observed == static_cast<uint32_t>(PayloadStatus::CrtDone) ||
-                                   observed == static_cast<uint32_t>(PayloadStatus::StartCalled));
+            const bool progress = (observed == kStatusPending || observed == kStatusRunning || (observed >= 7 && observed <= 64));
             if (!progress) break;
             DWORD exit_code = 0;
             if (GetExitCodeProcess(process, &exit_code) && exit_code != STILL_ACTIVE) {
@@ -520,10 +517,7 @@ bool hijack_thread(HANDLE process, const std::vector<RemoteModule>& modules, Lau
             continue;
         }
 
-        if (observed == kStatusRunning ||
-            observed == static_cast<uint32_t>(PayloadStatus::TlsReady) ||
-            observed == static_cast<uint32_t>(PayloadStatus::CrtDone) ||
-            observed == static_cast<uint32_t>(PayloadStatus::StartCalled)) {
+        if (observed == kStatusRunning || (observed >= 7 && observed <= 64)) {
             error = "Payload bootstrap did not complete (status=" + std::to_string(observed) + ").";
             return false;
         }

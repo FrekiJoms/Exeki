@@ -35,6 +35,7 @@ extern "C" __declspec(dllexport) void __stdcall ExekiBootstrap(void* image_base,
         set_status(args, exeki::PayloadStatus::TlsFailure);
         return;
     }
+    set_status(args, exeki::PayloadStatus::BootstrapEntered);
 
     // ------------------------------------------------------------------
     // TLS. The PE loader normally allocates a TLS slot, copies the template,
