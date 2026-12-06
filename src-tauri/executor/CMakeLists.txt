@@ -146,7 +146,6 @@ target_link_options(exeki-payload PRIVATE
   /DYNAMICBASE:NO
   /HIGHENTROPYVA:NO
   /BASE:0x1E0000000
-  /guard:cf-
   /INCREMENTAL:NO
 )
 # The bootstrap runs before the C runtime exists. It must not reference the

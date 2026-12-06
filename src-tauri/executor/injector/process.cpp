@@ -78,7 +78,7 @@ bool enable_debug_privilege(std::string& error) {
         return false;
     }
     LUID luid{};
-    if (!LookupPrivilegeValueW(nullptr, SE_DEBUG_NAME, &luid)) {
+    if (!LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &luid)) {
         error = last_error("LookupPrivilegeValue");
         CloseHandle(token);
         return false;
