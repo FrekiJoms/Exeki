@@ -193,7 +193,7 @@ fn query_process_path(pid: u32) -> Option<String> {
         }
         let mut buffer = [0u16; 32768];
         let mut size = buffer.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), buffer.as_mut_ptr(), &mut size);
+        let ok = QueryFullProcessImageNameW(handle, 0 as PROCESS_NAME_FORMAT, buffer.as_mut_ptr(), &mut size);
         CloseHandle(handle);
         if ok == 0 || size == 0 {
             return None;
